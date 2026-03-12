@@ -1,0 +1,595 @@
+import React, { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { Button, Input, Space, message, Tabs, Segmented, Spin, Row, Col } from 'antd';
+import { AppstoreOutlined, BarsOutlined, SearchOutlined } from '@ant-design/icons';
+import type{ Repository, RepositoryFormData, WikiStatus } from './types';
+import { WikiStatusEnum } from './constants';
+// import RepositoryCard from './components/RepositoryCard';
+import RepositoryCardNew from './components/RepositoryCardNew';
+// import RepositoryList from './components/RepositoryList';
+import RepositoryListNew from './components/RepositoryListNew';
+import RepositoryModal from './components/RepositoryModal';
+import { useSpace } from '@/contexts/SpaceContext';
+import { 
+  createCodebase, 
+  getCodebasePage, 
+  updateCodebase, 
+  deleteCodebase, 
+  generateWiki, 
+  generateWikiNonJD, 
+  getWikiGenerateProgress,
+  createNonJDCodebase,
+  updateNonJDCodebase,
+  type CreateNonJDCodebaseReqDTO,
+  type UpdateNonJDCodebaseReqDTO
+} from '@/services/teamStudio/codebase';
+import styles from './index.module.css';
+import { useUser } from '@/contexts/UserContext';
+import EmptyStatus from '@/components/common/EmptyStatus';
+
+const CodebasePage: React.FC = () => {
+  const { isAccountJD } = useUser();
+  const navigate = useNavigate();
+  const [viewMode, setViewMode] = useState<'list' | 'card'>(() => {
+    const cached = localStorage.getItem('codebase_view_mode');
+    return (cached === 'list' || cached === 'card') ? cached : 'list';
+  });
+  const [searchKeyword, setSearchKeyword] = useState('');
+  const [repositories, setRepositories] = useState<Repository[]>([]);
+  const [role, setRole] = useState<number | undefined>();
+  const [spaceMember, setSpaceMember] = useState<number | undefined>();
+  const { currentSpace } = useSpace();
+  const [activeTab, setActiveTab] = useState('all');
+  const [loading, setLoading] = useState(false);
+  
+  const [isModalVisible, setIsModalVisible] = useState(false);
+  const [editingRepo, setEditingRepo] = useState<Repository | undefined>(undefined);
+
+  // 自定义响应式断点配置
+  // 断点策略：1240px-1503px(3列), 1503px-1896px(4列), ≥1896px(5列)
+  // <1240px: 保持3列但出现滚动条
+  const [screenWidth, setScreenWidth] = useState(window.innerWidth);
+  
+  // 根据屏幕宽度计算列数和栅格配置
+  const getCardGridConfig = (width: number) => {
+    if (width >= 1896) {
+      // 大屏：5列，计算每列的固定宽度
+      const availableWidth = width - 240 - 64; // 减去侧边栏和边距
+      const cardWidth = Math.floor((availableWidth - 16 * 4) / 5); // 减去间距后平均分配
+      return { span: 0, columns: 5, useFixedWidth: true, fixedWidth: Math.max(cardWidth, 280) };
+    } else if (width >= 1503) {
+      // 中屏：4列  
+      return { span: 6, columns: 4, useFixedWidth: false };
+    } else if (width >= 1240) {
+      // 小屏：3列
+      return { span: 8, columns: 3, useFixedWidth: false };
+    } else {
+      // 超小屏：固定宽度3列，允许换行
+      return { span: 0, columns: 3, useFixedWidth: true, fixedWidth: 280 };
+    }
+  };
+
+  const cardGridConfig = getCardGridConfig(screenWidth);
+
+  // 监听屏幕宽度变化
+  useEffect(() => {
+    const handleResize = () => {
+      setScreenWidth(window.innerWidth);
+    };
+
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
+
+  // 缓存 viewMode 到 localStorage
+  useEffect(() => {
+    localStorage.setItem('codebase_view_mode', viewMode);
+  }, [viewMode]);
+
+  // 栅格布局配置：自定义断点策略
+  // 1240px-1503px: 3列, 1503px-1896px: 4列, ≥1896px: 5列
+  // <1240px: 保持3列但出现滚动条，使用固定宽度避免压缩
+  const CARD_GRID = cardGridConfig.useFixedWidth 
+    ? { flex: `0 0 ${cardGridConfig.fixedWidth}px` }  // 固定宽度，确保所有卡片宽度一致
+    : { span: cardGridConfig.span };
+
+  // 原有 CSS Grid 布局已改为 Ant Design Row/Col 栅格系统
+  // 原有代码保留在 CSS 文件的注释中
+
+  const fetchRepositories = async () => {
+    if (!currentSpace?.id) return;
+    setLoading(true);
+    try {
+      const res = await getCodebasePage({ spaceId: Number(currentSpace.id) });
+      console.log(res);
+      
+      if (res && res.page && res.page.list) {
+        setRole(res.role);
+        setSpaceMember(res.spaceMember);
+        
+        const mappedRepos: Repository[] = res.page.list.map(item => {
+          // 映射 source: 0-京东coding, 1-github, 2-gitlab
+          let sourceType: 'JD' | 'GitHub' | 'GitLab' | 'Other' = 'JD';
+          if (item.source === 1) sourceType = 'GitHub';
+          else if (item.source === 2) sourceType = 'GitLab';
+          else if (item.source === 0) sourceType = 'JD';
+          else sourceType = 'Other';
+
+          return {
+            id: String(item.id),
+            // name: item.source===0?item.path: item.title,
+            name: item.path,
+            description: item.remark || '', // Use remark for description
+            wikiStatus: item.wikiStatus as WikiStatus,
+            updatedAt: new Date(item.createTime).toLocaleDateString(), // Mock updatedAt with createTime
+            source: sourceType,
+            url: item.httpUrl,
+            branch: item.mainBranch,
+            owner: item.ownerMember,
+            token: item.token,
+            creator: item.creator,
+            wikiCount: item.wikiCount,
+            creatorName: item.creatorName,
+            avatar: item.avatar,
+          };
+        });
+        setRepositories(mappedRepos);
+      }
+    } catch (error) {
+      console.error('Fetch repositories failed:', error);
+      // message.error('获取代码库列表失败');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchRepositories();
+  }, [currentSpace?.id]);
+
+  // Filter repositories based on search keyword and active tab
+  const filteredRepositories = repositories.filter(repo => {
+    const matchesSearch = repo.name?.toLowerCase().includes(searchKeyword.toLowerCase()) ||
+      repo.description.toLowerCase().includes(searchKeyword.toLowerCase());
+    
+    if (activeTab === 'all') return matchesSearch;
+    if (activeTab === 'mine') return matchesSearch && repo.creator === spaceMember?.toString();
+    if (activeTab === 'others') return matchesSearch && repo.creator !== spaceMember?.toString();
+    
+    return matchesSearch;
+  });
+
+  const handleDelete = async (id: string) => {
+    if (!currentSpace?.id) return;
+    try {
+      await deleteCodebase({
+        id: Number(id),
+        spaceId: Number(currentSpace.id),
+      });
+      setRepositories((prev) => prev.filter((repo) => repo.id !== id));
+      message.success('代码库已移除');
+    } catch (error) {
+      console.error('Delete codebase failed:', error);
+    }
+  };
+
+  const handleEdit = (repo: Repository) => {
+    setEditingRepo(repo);
+    setIsModalVisible(true);
+  };
+
+  const handleAdd = () => {
+    setEditingRepo(undefined);
+    setIsModalVisible(true);
+  }
+
+  const handleModalOk = async (values: RepositoryFormData) => {
+    if (editingRepo) {
+      // Update existing
+      try {
+        if (!currentSpace?.id) return;
+        
+        if (values.isJDUser) {
+           // For JD User, we might need different logic or just standard update
+           // Assuming standard update for now as per user request
+           await updateCodebase({
+             id: Number(editingRepo.id),
+             spaceId: Number(currentSpace.id),
+             externalId: Number(values.repoId),
+           });
+        } else {
+          // 非京东用户更新
+          const sourceMap: Record<string, number> = {
+            'GitHub': 1,
+            'GitLab': 2,
+            'Other': 3
+          };
+          
+          const updateData: UpdateNonJDCodebaseReqDTO = {
+            id: Number(editingRepo.id),
+            spaceId: Number(currentSpace.id),
+            source: sourceMap[values.source || 'GitHub'] || 1,
+            title: values.title || '',
+            httpUrl: values.url || '',
+            mainBranch: values.branch || 'master',
+            path: values.path || values.url || '',
+            ownerMember: values.owner || '',
+            token: values.token || '',
+            remark: values.remark || ''
+          };
+          
+          await updateNonJDCodebase(updateData);
+        }
+
+        message.success('代码库更新成功');
+        fetchRepositories();
+        setIsModalVisible(false);
+        setEditingRepo(undefined);
+      } catch (error) {
+        console.error('Update codebase failed:', error);
+        // message.error('代码库更新失败');
+        
+      }
+    } else {
+      // Create new
+      if (values.isJDUser) {
+        if (!currentSpace?.id) {
+          // message.error('当前空间信息获取失败');
+          console.log('当前空间信息获取失败');
+          
+          return;
+        }
+        try {
+          await createCodebase({
+            spaceId: Number(currentSpace.id),
+            externalId: Number(values.repoId),
+          });
+          message.success('代码库添加成功');
+          fetchRepositories(); // Re-fetch list after add
+          setIsModalVisible(false);
+          setEditingRepo(undefined);
+        } catch (error) {
+          console.error('Create codebase failed:', error);
+          // Error message is handled by request interceptor usually, but safe to add fallback
+          // message.error('代码库添加失败');
+        }
+      } else {
+        // 非京东用户创建
+        try {
+          if (!currentSpace?.id) {
+            // message.error('当前空间信息获取失败');
+            console.log('当前空间信息获取失败');
+            return;
+          }
+          
+          const sourceMap: Record<string, number> = {
+            'GitHub': 1,
+            'GitLab': 2,
+            'Other': 3
+          };
+          
+          const createData: CreateNonJDCodebaseReqDTO = {
+            spaceId: Number(currentSpace.id),
+            source: sourceMap[values.source || 'GitHub'] || 1,
+            title: values.title || '',
+            httpUrl: values.url || '',
+            mainBranch: values.branch || 'main',
+            path: values.path || values.url || '',
+            ownerMember: values.owner || '',
+            token: values.token || '',
+            remark: values.remark || ''
+          };
+          
+          await createNonJDCodebase(createData);
+          
+          message.success('代码库添加成功');
+          fetchRepositories(); // Re-fetch list after add
+          setIsModalVisible(false);
+          setEditingRepo(undefined);
+        } catch (error) {
+          console.error('Create codebase failed:', error);
+          // message.error('代码库添加失败');
+        }
+      }
+    }
+  };
+
+  const handleModalCancel = () => {
+    setIsModalVisible(false);
+    setEditingRepo(undefined);
+  };
+
+  const handleGenerateWiki = async (id: string) => {
+    const repo = repositories.find((r) => r.id === id);
+    if (!repo) return;
+
+    setRepositories((prev) =>
+      prev.map((r) => {
+        if (r.id === id) {
+          return { ...r, wikiStatus: WikiStatusEnum.PENDING };
+        }
+        return r;
+      })
+    );
+
+    try {
+      // 检查空间信息
+      if (!currentSpace?.id) {
+        // message.error('未找到空间信息');
+        console.log('未找到空间信息');
+        
+        return;
+      }
+
+      // 根据 source 判断是京东用户还是非京东用户
+      const isJDUser = repo.source === 'JD';
+      
+      // 将 source 字符串映射为数字：JD=0, GitHub=1, GitLab=2
+      const sourceNum = repo.source === 'JD' ? 0 : repo.source === 'GitHub' ? 1 : 2;
+      
+      if (isJDUser) {
+        // 京东用户：传 codebaseId, spaceId, ifFirst, source
+        await generateWiki({
+          codebaseId: Number(id),
+          spaceId: Number(currentSpace.id),
+          ifFirst: repo.wikiStatus === WikiStatusEnum.FINISHED ? 'false' : 'true',
+          source: sourceNum,
+        });
+        // 旧版本（已废弃）：
+        // await generateWiki({
+        //   codebaseId: Number(id),
+        //   path: repo.name,
+        //   ifFirst: repo.wikiStatus === WikiStatusEnum.FINISHED ? 'false' : 'true',
+        // });
+      } else {
+        // 非京东用户：传 codebaseId, spaceId, ifFirst, source
+        await generateWikiNonJD({
+          codebaseId: Number(id),
+          spaceId: Number(currentSpace.id),
+          ifFirst: repo.wikiStatus === WikiStatusEnum.FINISHED ? 'false' : 'true',
+          source: sourceNum,
+        });
+      }
+
+      // Polling function
+      let errorCount = 0;
+      const pollProgress = async () => {
+        try {
+          // 将 source 字符串映射为数字：JD=0, GitHub=1, GitLab=2
+          const sourceNum = repo.source === 'JD' ? 0 : repo.source === 'GitHub' ? 1 : 2;
+          
+          // wiki生成进度接口：京东用户传 repo.name，非京东用户传 httpUrl
+          const pathParam = repo.source === 'JD' ? repo.name : repo.url;
+          
+          const res = await getWikiGenerateProgress({
+            codebaseId: Number(id),
+            path: pathParam,
+            source: sourceNum,
+          });
+          
+          errorCount = 0; // Reset error count on success
+
+          if (res.status === 'FINISHED' || res.progress === "100%") {
+            setRepositories((prev) =>
+              prev.map((r) => {
+                if (r.id === id) {
+                  return { ...r, wikiStatus: WikiStatusEnum.FINISHED };
+                }
+                return r;
+              })
+            );
+            message.success('Wiki 生成成功！');
+            // Refresh list to ensure consistency with server
+            fetchRepositories();
+          } else if (res.status === 'FAILED') {
+            setRepositories((prev) =>
+              prev.map((r) => {
+                if (r.id === id) {
+                  return { ...r, wikiStatus: WikiStatusEnum.FAILED };
+                }
+                return r;
+              })
+            );
+            // message.error('Wiki 生成失败');
+            console.log('Wiki 生成失败');
+            
+          } else if (res.status === 'NOT_EXIST') {
+            setRepositories((prev) =>
+              prev.map((r) => {
+                if (r.id === id) {
+                  return { ...r, wikiStatus: WikiStatusEnum.NOT_EXIST };
+                }
+                return r;
+              })
+            );
+            // message.error('代码库不存在');
+            console.log('代码库不存在');
+            
+          } else {
+            // Update status if it's running
+             if (res.status === 'RUNNING_CATALOG') {
+                 setRepositories((prev) =>
+                    prev.map((r) => {
+                        if (r.id === id) return { ...r, wikiStatus: WikiStatusEnum.RUNNING_CATALOG };
+                        return r;
+                    })
+                );
+             } else if (res.status === 'RUNNING_CONTENT') {
+                 setRepositories((prev) =>
+                    prev.map((r) => {
+                        if (r.id === id) return { ...r, wikiStatus: WikiStatusEnum.RUNNING_CONTENT };
+                        return r;
+                    })
+                );
+             }
+
+            // Continue polling
+            setTimeout(pollProgress, 1000);
+          }
+        } catch (error) {
+          console.error('Poll progress failed:', error);
+          errorCount++;
+          if (errorCount <= 3) {
+             // Retry for transient errors
+             setTimeout(pollProgress, 1000);
+          } else {
+             setRepositories((prev) =>
+              prev.map((r) => {
+                if (r.id === id) {
+                  return { ...r, wikiStatus: WikiStatusEnum.INIT };
+                }
+                return r;
+              })
+            );
+          }
+        }
+      };
+
+      // Start polling
+      pollProgress();
+    } catch (error) {
+      console.error('Generate wiki failed:', error);
+      setRepositories((prev) =>
+        prev.map((r) => {
+          if (r.id === id) {
+            return { ...r, wikiStatus: WikiStatusEnum.INIT };
+          }
+          return r;
+        })
+      );
+    }
+  };
+
+  const handleViewWiki = (id: string) => {
+    const repo = repositories.find((r) => r.id === id);
+    if (repo) {
+      navigate(`/team-studio/codebase/${encodeURIComponent(repo.name)}/wiki`, {
+        state: { 
+          codebaseId: Number(repo.id),
+          source: repo.source,
+          spaceId: currentSpace?.id,
+          httpUrl: repo.url, // 传递 httpUrl 用于进度查询
+        },
+      });
+    }
+  };
+
+  const tabItems = [
+    {
+      key: 'all',
+      label: '全部',
+    },
+    {
+      key: 'mine',
+      label: '我的',
+    },
+    {
+      key: 'others',
+      label: '其他人的',
+    },
+  ];
+
+  return (
+    <div className={styles.container}>
+      {/* <div className={styles.header}>
+        <Title level={4} >代码库</Title>
+      </div> */}
+      
+      <div className={styles.toolbar}>
+        <Tabs
+          activeKey={activeTab}
+          onChange={setActiveTab}
+          items={tabItems}
+          className={styles.customTabs}
+        />
+        
+        <Space size={12}>
+          <Input
+            style={{ borderRadius: 22 }}
+            placeholder="搜索"
+            prefix={<SearchOutlined style={{ color: '#97A0AB' }} />}
+            className={styles.searchInput}
+            value={searchKeyword}
+            onChange={e => setSearchKeyword(e.target.value)}
+            allowClear
+          />
+          <Segmented<'list' | 'card'>
+            className={styles.viewModeSwitcher}
+            style={{ borderRadius: 22 }}
+            value={viewMode}
+            onChange={(v) => setViewMode(v ?? 'card')}
+            options={[
+              { value: 'list', icon: <BarsOutlined /> },
+              { value: 'card', icon: <AppstoreOutlined /> },
+            ]}
+          />
+          <Button
+            type="primary"
+            style={{ borderRadius: 22 }}
+            className={styles.addButton}
+            onClick={handleAdd}
+          >
+            添加代码库
+          </Button>
+        </Space>
+      </div>
+
+      <div className={styles.content}>
+        {viewMode === 'card' ? (
+          filteredRepositories.length > 0 ? (
+            <Row gutter={[16, 16]} className={styles.cardGrid}>
+              {filteredRepositories.map(repo => (
+                <Col key={repo.id} {...CARD_GRID}>
+                  <RepositoryCardNew
+                    repository={repo}
+                    onDelete={handleDelete}
+                    onEdit={handleEdit}
+                    onGenerateWiki={handleGenerateWiki}
+                    onViewWiki={handleViewWiki}
+                    role={role}
+                    spaceMember={spaceMember}
+                  />
+                </Col>
+              ))}
+            </Row>
+          ) : (
+            <div className={styles.empty}>
+                {/* <Empty description="暂无匹配的代码库" image={Empty.PRESENTED_IMAGE_SIMPLE} /> */}
+                <EmptyStatus title='暂无代码库' description='可点击右上角「添加代码库」按钮进行添加'/>
+            </div>
+          )
+        ) : (
+          filteredRepositories.length > 0 ? (
+            <RepositoryListNew
+              repositories={filteredRepositories}
+              onDelete={handleDelete}
+              onEdit={handleEdit}
+              onGenerateWiki={handleGenerateWiki}
+              onViewWiki={handleViewWiki}
+              role={role}
+              spaceMember={spaceMember}
+            />
+          ) : (
+            <div className={styles.empty}>
+              {!loading ?
+                <EmptyStatus title='暂无代码库' description='可点击右上角「添加代码库」按钮进行添加'/>
+                :
+                <Spin/>
+              }
+            </div>
+          )
+        )}
+      </div>
+
+      <RepositoryModal
+        visible={isModalVisible}
+        onCancel={handleModalCancel}
+        onOk={handleModalOk}
+        initialValues={editingRepo}
+        isJDUser={isAccountJD}
+      />
+    </div>
+  );
+};
+
+export default CodebasePage;
